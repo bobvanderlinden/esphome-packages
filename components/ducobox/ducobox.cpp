@@ -3,6 +3,7 @@
 #include "esphome/core/application.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace esphome {
 namespace ducobox {
@@ -12,6 +13,9 @@ static const char *const TAG = "ducobox";
 // ACK timeout and retry settings
 static const uint32_t ACK_TIMEOUT_MS = 300;
 static const uint8_t MAX_SEND_RETRIES = 3;
+
+// Quick retries tend to fail together, so repeat a failed mode request as a new message after these delays.
+static const uint32_t MODE_REQUEST_DELAYS_MS[] = {2000, 4000, 8000, 15000};
 
 void DucoboxComponent::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Ducobox...");
@@ -46,6 +50,7 @@ void DucoboxComponent::loop() {
 
   // Check for ACK timeouts and retries
   this->check_for_ack_();
+  this->update_mode_request_();
 
   // Check if join succeeded and update device state
   if (this->device_state_ == DucoDeviceState::JOIN_SUCCESSFUL) {
@@ -399,6 +404,11 @@ void DucoboxComponent::process_received_ack_(size_t inbox_index) {
         out_msg.ack_received = true;
         ESP_LOGD(TAG, "ACK received for outbox %u", i);
 
+        if (this->mode_request_.state == ModeRequest::State::IN_FLIGHT && this->mode_request_.outbox_index == i) {
+          this->mode_request_.state = ModeRequest::State::IDLE;
+          this->set_mode_request_failed_(false);
+        }
+
         // Handle disjoin state transition
         if (this->device_state_ == DucoDeviceState::DISJOIN_WAITING_FOR_ACK &&
             out_msg.message_type == DUCO_MSG_MESSAGE && out_msg.data_length == 3 && out_msg.data[2] == 0x3B) {
@@ -613,6 +623,14 @@ bool DucoboxComponent::process_new_ventilation_mode_(size_t inbox_index, uint8_t
              static_cast<uint8_t>(new_mode), new_permanent ? "yes" : "no");
     this->current_ventilation_mode_ = new_mode;
     this->permanent_ventilation_mode_ = new_permanent;
+    const auto &request = this->mode_request_;
+    if (request.state != ModeRequest::State::IDLE &&
+        !(request.has_replaced && new_mode == request.replaced_mode && new_permanent == request.replaced_permanent)) {
+      // Either our request arrived but its ACK was lost, or someone chose another mode.
+      ESP_LOGD(TAG, "Ventilation mode request settled by mode change");
+      this->stop_mode_request_();
+      this->mode_request_failed_ = false;
+    }
     this->notify_state_change_();
     return true;
   }
@@ -841,14 +859,30 @@ void DucoboxComponent::send_ventilation_mode(VentilationMode mode, bool permanen
   ESP_LOGI(TAG, "Requesting ventilation mode: %u (permanent: %s)",
            static_cast<uint8_t>(mode), permanent ? "yes" : "no");
 
+  const ModeRequest previous = this->mode_request_;
+  this->stop_mode_request_();
+  this->mode_request_ = ModeRequest{};
+  this->mode_request_.mode = mode;
+  this->mode_request_.permanent = permanent;
+  if (previous.state != ModeRequest::State::IDLE && (previous.mode != mode || previous.permanent != permanent)) {
+    this->mode_request_.has_replaced = true;
+    this->mode_request_.replaced_mode = previous.mode;
+    this->mode_request_.replaced_permanent = previous.permanent;
+  }
+  this->send_mode_request_();
+}
+
+void DucoboxComponent::send_mode_request_() {
+  auto &request = this->mode_request_;
   size_t outbox_index = this->get_outbox_free_spot_();
   if (outbox_index >= OUTBOX_SIZE) {
     ESP_LOGW(TAG, "No free outbox slot for ventilation mode");
+    this->mode_request_round_failed_();
     return;
   }
 
   this->reset_outbox_message_(outbox_index);
-  this->prepare_ventilation_mode_message_(outbox_index, 0, permanent, true, mode, 0,
+  this->prepare_ventilation_mode_message_(outbox_index, 0, request.permanent, true, request.mode, 0,
                                           this->temperature_, false, false, 1);
 
   auto &msg = this->outbox_[outbox_index];
@@ -856,7 +890,59 @@ void DucoboxComponent::send_ventilation_mode(VentilationMode mode, bool permanen
   msg.counter = this->update_message_counter_();
   msg.wait_for_ack = true;
 
+  request.state = ModeRequest::State::IN_FLIGHT;
+  request.outbox_index = outbox_index;
   this->send_outbox_message_(outbox_index);
+}
+
+void DucoboxComponent::update_mode_request_() {
+  auto &request = this->mode_request_;
+  if (request.state == ModeRequest::State::IDLE) {
+    return;
+  }
+  if (this->device_state_ != DucoDeviceState::INITIALIZED) {
+    this->stop_mode_request_();
+    return;
+  }
+  if (request.state == ModeRequest::State::IN_FLIGHT) {
+    const auto &msg = this->outbox_[request.outbox_index];
+    if (!msg.wait_for_ack && !msg.ack_received) {  // Retries exhausted or transmit error.
+      this->mode_request_round_failed_();
+    }
+    return;
+  }
+  if (millis() - request.wait_started >= MODE_REQUEST_DELAYS_MS[request.failed_rounds - 1]) {
+    ESP_LOGD(TAG, "Repeating ventilation mode request (round %u)", request.failed_rounds + 1);
+    this->send_mode_request_();
+  }
+}
+
+void DucoboxComponent::mode_request_round_failed_() {
+  auto &request = this->mode_request_;
+  request.failed_rounds++;
+  if (request.failed_rounds > std::size(MODE_REQUEST_DELAYS_MS)) {
+    ESP_LOGW(TAG, "Ventilation mode request not acknowledged, giving up");
+    request.state = ModeRequest::State::IDLE;
+    this->set_mode_request_failed_(true);
+    return;
+  }
+  request.state = ModeRequest::State::WAITING;
+  request.wait_started = millis();
+}
+
+void DucoboxComponent::stop_mode_request_() {
+  auto &request = this->mode_request_;
+  if (request.state == ModeRequest::State::IN_FLIGHT) {
+    this->outbox_[request.outbox_index].wait_for_ack = false;
+  }
+  request.state = ModeRequest::State::IDLE;
+}
+
+void DucoboxComponent::set_mode_request_failed_(bool failed) {
+  if (this->mode_request_failed_ != failed) {
+    this->mode_request_failed_ = failed;
+    this->notify_state_change_();
+  }
 }
 
 void DucoboxComponent::send_ventilation_mode_with_percentage(uint8_t percentage) {
@@ -864,6 +950,7 @@ void DucoboxComponent::send_ventilation_mode_with_percentage(uint8_t percentage)
     return;
   }
   ESP_LOGI(TAG, "Requesting ventilation override: %u%%", percentage);
+  this->stop_mode_request_();
 
   size_t outbox_index = this->get_outbox_free_spot_();
   if (outbox_index >= OUTBOX_SIZE) {

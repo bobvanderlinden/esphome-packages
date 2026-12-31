@@ -74,6 +74,21 @@ struct OutboxMessage {
   uint8_t send_retries{0};
 };
 
+// A requested ventilation mode, resent in rounds until the Ducobox acknowledges it.
+struct ModeRequest {
+  enum class State : uint8_t { IDLE, IN_FLIGHT, WAITING };
+  State state{State::IDLE};
+  VentilationMode mode{VentilationMode::VENT_AUTO};
+  bool permanent{false};
+  size_t outbox_index{0};  // Only valid while IN_FLIGHT.
+  uint8_t failed_rounds{0};
+  uint32_t wait_started{0};
+  // The unacknowledged request this one replaced. Its late confirmation is not a new choice.
+  bool has_replaced{false};
+  VentilationMode replaced_mode{VentilationMode::VENT_AUTO};
+  bool replaced_permanent{false};
+};
+
 // Inbox message structure
 struct InboxMessage {
   uint8_t message_type{0};
@@ -132,6 +147,7 @@ class DucoboxComponent : public Component, public RadioListener {
   DucoDeviceState get_device_state() const { return this->device_state_; }
   VentilationMode get_current_ventilation_mode() const { return this->current_ventilation_mode_; }
   bool get_permanent_mode() const { return this->permanent_ventilation_mode_; }
+  bool get_mode_request_failed() const { return this->mode_request_failed_; }
   bool get_installer_mode_active() const { return this->installer_mode_active_; }
   uint8_t get_device_address() const { return this->device_address_; }
   const std::array<uint8_t, 4> &get_network_id() const { return this->network_id_; }
@@ -164,6 +180,9 @@ class DucoboxComponent : public Component, public RadioListener {
   bool permanent_ventilation_mode_{false};
   uint8_t override_percentage_{0};
   bool installer_mode_active_{false};
+
+  ModeRequest mode_request_{};
+  bool mode_request_failed_{false};
 
   // Statistics
   float last_rssi_{0};
@@ -206,6 +225,13 @@ class DucoboxComponent : public Component, public RadioListener {
   void process_join4_packet_(size_t inbox_index);
   void send_join4_finish_packet_(size_t inbox_index);
   void finish_disjoin_(size_t inbox_index);
+
+  // Mode request handling
+  void send_mode_request_();
+  void update_mode_request_();
+  void mode_request_round_failed_();
+  void stop_mode_request_();
+  void set_mode_request_failed_(bool failed);
 
   // ACK handling
   void check_for_ack_();

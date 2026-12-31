@@ -10,7 +10,10 @@ using namespace esphome::ducobox;
 
 class ProtocolTestComponent : public DucoboxComponent {
  public:
+  using DucoboxComponent::check_for_ack_;
   using DucoboxComponent::convert_rssi_;
+  using DucoboxComponent::mode_request_;
+  using DucoboxComponent::update_mode_request_;
   using DucoboxComponent::device_address_;
   using DucoboxComponent::device_state_;
   using DucoboxComponent::encode_packet_;
@@ -401,7 +404,108 @@ static void test_overheard_mode_changes() {
   assert(host_test::packets.empty());
 }
 
+struct ModeRequestFixture {
+  DucoRadio radio;
+  ProtocolTestComponent component;
+
+  ModeRequestFixture() {
+    host_test::reset_radio();
+    component.set_cc1101(&radio);
+    component.set_enrollment_profile(EnrollmentProfile::RF_BATTERY);
+    component.device_state_ = DucoDeviceState::INITIALIZED;
+    component.device_address_ = 3;
+  }
+  // Move every timer into the past instead of sleeping.
+  void step() {
+    for (auto &message : component.outbox_) message.ack_timer -= 60000;
+    component.mode_request_.wait_started -= 60000;
+    component.check_for_ack_();
+    component.update_mode_request_();
+  }
+  void steps(unsigned count) {
+    while (count--) this->step();
+  }
+  void receive(const std::vector<uint8_t> &packet) {
+    assert(component.parse_packet_(packet, -58.0f, 44, 0));
+    component.process_message_(0);
+  }
+  void acknowledge_last() {
+    const uint8_t counter = host_test::packets.back()[7] & 0x0F;
+    this->receive({0x06, 0x12, 0x34, 0x56, 0x78, 0x08, 0xC2, static_cast<uint8_t>(0x30 | counter), 0xFF});
+  }
+  void panel_reports(uint8_t mode) {
+    this->receive({0x07, 0x12, 0x34, 0x56, 0x78, 0x09, 0x02, 0x43, 0xFF, 0x20, 0x00, 0x12, mode});
+  }
+  bool idle() const { return component.mode_request_.state == ModeRequest::State::IDLE; }
+};
+
+static void test_mode_request_rounds() {
+  ModeRequestFixture fixture;
+  auto &component = fixture.component;
+  component.send_ventilation_mode(VentilationMode::VENT_MIDDLE, true);
+  fixture.steps(100);
+  // Five rounds of four attempts; every round is a new message with its own counter.
+  assert(host_test::packets.size() == 20);
+  for (size_t position = 0; position < 20; position++) {
+    assert((host_test::packets[position][7] == host_test::packets[position / 4 * 4][7]));
+    if (position >= 4) assert(host_test::packets[position][7] != host_test::packets[position - 4][7]);
+    assert(host_test::packets[position][13] == host_test::packets[0][13]);
+  }
+  assert(fixture.idle() && component.get_mode_request_failed());
+
+  // A later request that arrives in its second round clears the failure and stops.
+  host_test::packets.clear();
+  component.send_ventilation_mode(VentilationMode::VENT_AUTO, false);
+  while (host_test::packets.size() < 5) fixture.step();
+  assert(component.get_mode_request_failed());
+  fixture.acknowledge_last();
+  assert(fixture.idle() && !component.get_mode_request_failed());
+  fixture.steps(100);
+  assert(host_test::packets.size() == 5);
+}
+
+static void test_mode_request_is_superseded() {
+  ModeRequestFixture fixture;
+  auto &component = fixture.component;
+  // A panel choice wins, both during an attempt and between rounds.
+  component.send_ventilation_mode(VentilationMode::VENT_MIDDLE, true);
+  fixture.panel_reports(0x04);
+  assert(fixture.idle() && component.get_current_ventilation_mode() == VentilationMode::VENT_LOW);
+  fixture.steps(100);
+  assert(host_test::packets.size() == 1);
+  component.send_ventilation_mode(VentilationMode::VENT_MIDDLE, true);
+  while (component.mode_request_.state != ModeRequest::State::WAITING) fixture.step();
+  fixture.panel_reports(0x06);
+  host_test::packets.clear();
+  fixture.steps(100);
+  assert(host_test::packets.empty() && !component.get_mode_request_failed());
+
+  // A new request replaces the old one. The old one's late confirmation does not stop it.
+  component.send_ventilation_mode(VentilationMode::VENT_MIDDLE, true);
+  component.send_ventilation_mode(VentilationMode::VENT_AUTO, false);
+  assert(host_test::packets.size() == 2);
+  fixture.panel_reports(0x0D);
+  assert(!fixture.idle());
+  while (host_test::packets.size() < 7) fixture.step();
+  for (size_t position = 1; position < 7; position++) assert(host_test::packets[position][13] == 0x09);
+  // Its own confirmation settles it, also when the ACK was lost.
+  fixture.panel_reports(0x00);
+  assert(fixture.idle());
+}
+
+static void test_mode_request_transmit_error() {
+  ModeRequestFixture fixture;
+  host_test::transmit_error = RadioError::TIMEOUT;
+  fixture.component.send_ventilation_mode(VentilationMode::VENT_LOW, false);
+  fixture.steps(100);
+  assert(host_test::packets.size() == 5);
+  assert(fixture.idle() && fixture.component.get_mode_request_failed());
+}
+
 int main() {
+  test_mode_request_rounds();
+  test_mode_request_is_superseded();
+  test_mode_request_transmit_error();
   test_overheard_mode_changes();
   test_production_enrollment_profiles();
   test_profile_parameters_and_auto();
