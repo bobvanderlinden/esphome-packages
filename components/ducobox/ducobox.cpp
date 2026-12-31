@@ -97,6 +97,38 @@ void DucoboxComponent::load_preferences_() {
   } else {
     ESP_LOGI(TAG, "No valid persistent state found");
   }
+
+  // Allocated after the pairing, so that the pairing keeps its place in flash.
+  this->mode_pref_ = global_preferences->make_preference<DucoboxSavedMode>(fnv1_hash("ducobox_mode"), true);
+  DucoboxSavedMode saved{};
+  if (this->device_state_ == DucoDeviceState::INITIALIZED && this->mode_pref_.load(&saved)) {
+    this->restore_mode_(saved);
+  }
+}
+
+void DucoboxComponent::restore_mode_(const DucoboxSavedMode &saved) {
+  switch (saved.mode) {
+    case VentilationMode::VENT_AUTO:
+    case VentilationMode::VENT_LOW:
+    case VentilationMode::VENT_MIDDLE:
+    case VentilationMode::VENT_HIGH:
+    case VentilationMode::VENT_NOT_HOME:
+      this->current_ventilation_mode_ = saved.mode;
+      this->permanent_ventilation_mode_ = saved.permanent;
+      ESP_LOGI(TAG, "Restored last known ventilation mode: %u (permanent: %s)", static_cast<uint8_t>(saved.mode),
+               saved.permanent ? "yes" : "no");
+      break;
+    default:
+      break;
+  }
+}
+
+void DucoboxComponent::save_mode_() {
+  // Written to flash by the preferences component's periodic sync.
+  DucoboxSavedMode saved{};
+  saved.mode = this->current_ventilation_mode_;
+  saved.permanent = this->permanent_ventilation_mode_;
+  this->mode_pref_.save(&saved);
 }
 
 void DucoboxComponent::save_preferences_() {
@@ -623,6 +655,7 @@ bool DucoboxComponent::process_new_ventilation_mode_(size_t inbox_index, uint8_t
              static_cast<uint8_t>(new_mode), new_permanent ? "yes" : "no");
     this->current_ventilation_mode_ = new_mode;
     this->permanent_ventilation_mode_ = new_permanent;
+    this->save_mode_();
     const auto &request = this->mode_request_;
     if (request.state != ModeRequest::State::IDLE &&
         !(request.has_replaced && new_mode == request.replaced_mode && new_permanent == request.replaced_permanent)) {

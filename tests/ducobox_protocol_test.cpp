@@ -13,6 +13,7 @@ class ProtocolTestComponent : public DucoboxComponent {
   using DucoboxComponent::check_for_ack_;
   using DucoboxComponent::convert_rssi_;
   using DucoboxComponent::mode_request_;
+  using DucoboxComponent::restore_mode_;
   using DucoboxComponent::update_mode_request_;
   using DucoboxComponent::device_address_;
   using DucoboxComponent::device_state_;
@@ -502,7 +503,16 @@ static void test_mode_request_transmit_error() {
   assert(fixture.idle() && fixture.component.get_mode_request_failed());
 }
 
+static void test_restored_mode() {
+  ProtocolTestComponent component;
+  component.restore_mode_({VentilationMode::VENT_MIDDLE, true});
+  assert(component.get_current_ventilation_mode() == VentilationMode::VENT_MIDDLE && component.get_permanent_mode());
+  component.restore_mode_({static_cast<VentilationMode>(0x03), false});
+  assert(component.get_current_ventilation_mode() == VentilationMode::VENT_MIDDLE && component.get_permanent_mode());
+}
+
 int main() {
+  test_restored_mode();
   test_mode_request_rounds();
   test_mode_request_is_superseded();
   test_mode_request_transmit_error();

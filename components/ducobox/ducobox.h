@@ -116,6 +116,12 @@ struct DucoboxPersistentState {
   bool valid{false};
 } __attribute__((packed));
 
+// Last reported mode. The DucoBox acknowledges a subscribe but does not answer it with the mode.
+struct DucoboxSavedMode {
+  VentilationMode mode{VentilationMode::VENT_AUTO};
+  bool permanent{false};
+} __attribute__((packed));
+
 class DucoboxFan;
 
 class DucoboxComponent : public Component, public RadioListener {
@@ -198,6 +204,7 @@ class DucoboxComponent : public Component, public RadioListener {
 
   // Persistent storage
   ESPPreferenceObject pref_;
+  ESPPreferenceObject mode_pref_;
 
   // Subcomponents
   DucoboxFan *fan_{nullptr};
@@ -208,6 +215,8 @@ class DucoboxComponent : public Component, public RadioListener {
   // Internal methods
   void load_preferences_();
   void save_preferences_();
+  void save_mode_();
+  void restore_mode_(const DucoboxSavedMode &saved);
 
   // Message processing
   void process_new_messages_();
