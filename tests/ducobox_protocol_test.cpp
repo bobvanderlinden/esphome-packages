@@ -368,7 +368,41 @@ static void test_join_transmit_errors() {
   assert(component.get_messages_sent() == sent_before_assignment + 1);
 }
 
+static void test_overheard_mode_changes() {
+  host_test::reset_radio();
+  DucoRadio radio;
+  ProtocolTestComponent component;
+  component.set_cc1101(&radio);
+  component.set_enrollment_profile(EnrollmentProfile::RF_BATTERY);
+  component.device_state_ = DucoDeviceState::INITIALIZED;
+  component.device_address_ = 3;
+  // Captured from the Ducobox to panel 4 after pressing 1, 2, 3 (permanent) and Auto.
+  auto overhear = [&](uint8_t source_byte, uint8_t network_byte, uint8_t mode) {
+    assert(component.parse_packet_({0x07, 0x12, 0x34, 0x56, network_byte, source_byte, 0x02, 0x43, 0xFF, 0x20, 0x00, 0x12, mode},
+                                   -58.0f, 44, 0));
+    component.process_message_(0);
+  };
+  auto check = [&](VentilationMode mode, bool permanent) {
+    assert(component.get_current_ventilation_mode() == mode && component.get_permanent_mode() == permanent);
+  };
+  overhear(0x09, 0x78, 0x0C);
+  check(VentilationMode::VENT_LOW, true);
+  overhear(0x09, 0x78, 0x0D);
+  check(VentilationMode::VENT_MIDDLE, true);
+  overhear(0x09, 0x78, 0x0E);
+  check(VentilationMode::VENT_HIGH, true);
+  overhear(0x09, 0x78, 0x00);
+  check(VentilationMode::VENT_AUTO, false);
+  // Other senders and other networks must not change our state.
+  overhear(0x11, 0x78, 0x0E);
+  overhear(0x09, 0x79, 0x0E);
+  check(VentilationMode::VENT_AUTO, false);
+  // Never ACK or answer on behalf of the panel.
+  assert(host_test::packets.empty());
+}
+
 int main() {
+  test_overheard_mode_changes();
   test_production_enrollment_profiles();
   test_profile_parameters_and_auto();
   test_join_transmit_errors();

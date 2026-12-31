@@ -195,6 +195,7 @@ class DucoboxComponent : public Component, public RadioListener {
   void process_message_(size_t inbox_index);
   void process_network_packet_(size_t inbox_index);
   void process_received_ack_(size_t inbox_index);
+  void process_overheard_message_(size_t inbox_index);
   void parse_message_command_(size_t inbox_index);
   bool process_new_ventilation_mode_(size_t inbox_index, uint8_t command_number, uint8_t start_byte);
 

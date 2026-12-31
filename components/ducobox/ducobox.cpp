@@ -327,6 +327,10 @@ void DucoboxComponent::process_message_(size_t inbox_index) {
         }
       }
     }
+    // The Ducobox reports a mode change only to the panel that requested it, so listen in on those.
+    else if (msg.source_address == 0x01 && msg.message_type == DUCO_MSG_MESSAGE) {
+      this->process_overheard_message_(inbox_index);
+    }
   }
   msg.message_processed = true;
 }
@@ -456,6 +460,29 @@ bool DucoboxComponent::send_ack_(size_t inbox_index) {
   const bool sent = this->send_outbox_message_(outbox_index);
   if (sent) ESP_LOGD(TAG, "Sent ACK for inbox %u", inbox_index);
   return sent;
+}
+
+void DucoboxComponent::process_overheard_message_(size_t inbox_index) {
+  auto &msg = this->inbox_[inbox_index];
+  if (msg.data_length < 2) {
+    return;
+  }
+
+  // Only update our state: the addressed device is the one that must ACK and respond.
+  uint8_t start_byte = 2;
+  for (uint8_t cmd_num = 0; cmd_num < 4; cmd_num++) {
+    uint8_t cmd_length = this->get_command_length_(msg.data[0], msg.data[1], cmd_num);
+    if (cmd_length == 0) {
+      continue;
+    }
+    if (start_byte + cmd_length > msg.data_length) {
+      return;
+    }
+    if (msg.data[start_byte] == 0x12) {
+      this->process_new_ventilation_mode_(inbox_index, cmd_num, start_byte);
+    }
+    start_byte += cmd_length;
+  }
 }
 
 void DucoboxComponent::parse_message_command_(size_t inbox_index) {
