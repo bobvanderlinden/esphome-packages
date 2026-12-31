@@ -24,7 +24,7 @@ void DucoboxRssiSensor::update() {
   }
 
   float rssi = this->parent_->get_last_rssi();
-  if (!this->has_state() || this->raw_state != rssi) {
+  if (!this->has_state() || this->get_raw_state() != rssi) {
     this->publish_state(rssi);
   }
 }
@@ -47,7 +47,7 @@ void DucoboxLqiSensor::update() {
   }
 
   uint8_t lqi = this->parent_->get_last_lqi();
-  if (!this->has_state() || this->raw_state != static_cast<float>(lqi)) {
+  if (!this->has_state() || this->get_raw_state() != static_cast<float>(lqi)) {
     this->publish_state(static_cast<float>(lqi));
   }
 }
@@ -69,7 +69,7 @@ void DucoboxMessagesReceivedSensor::update() {
   }
 
   uint32_t count = this->parent_->get_messages_received();
-  if (!this->has_state() || this->raw_state != static_cast<float>(count)) {
+  if (!this->has_state() || this->get_raw_state() != static_cast<float>(count)) {
     this->publish_state(static_cast<float>(count));
   }
 }
@@ -91,7 +91,7 @@ void DucoboxMessagesSentSensor::update() {
   }
 
   uint32_t count = this->parent_->get_messages_sent();
-  if (!this->has_state() || this->raw_state != static_cast<float>(count)) {
+  if (!this->has_state() || this->get_raw_state() != static_cast<float>(count)) {
     this->publish_state(static_cast<float>(count));
   }
 }

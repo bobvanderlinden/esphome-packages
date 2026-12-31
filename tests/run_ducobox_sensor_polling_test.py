@@ -57,6 +57,7 @@ class Sensor {
  public:
   float raw_state{0};
   unsigned publications{0};
+  float get_raw_state() const { return raw_state; }
   bool has_state() const { return publications != 0; }
   void publish_state(float value) { raw_state = value; ++publications; }
 };

@@ -4,6 +4,7 @@
 
 namespace esphome::ducobox {
 static const char *const TAG = "ducobox.radio";
+static constexpr size_t MAX_PAYLOAD_SIZE = 32;
 
 bool DucoRadio::wait_ready_() {
   uint32_t started = micros();
@@ -215,8 +216,9 @@ void DucoRadio::loop() {
   if ((status[1] & 0x80) && this->listener_ != nullptr) {
     float rssi = static_cast<int8_t>(status[0]) / 2.0f - 74.0f;
     float offset = static_cast<int8_t>(this->stable_status_(0x32)) * (26000000.0f / 16384.0f);
-    ESP_LOGD(TAG, "RX payload: %s, RSSI=%.1f dBm LQI=%u frequency_offset=%.0f Hz",
-             format_hex_pretty(packet).c_str(), rssi, status[1] & 0x7F, offset);
+    char hex[format_hex_pretty_size(MAX_PAYLOAD_SIZE)];
+    ESP_LOGD(TAG, "RX payload: %s (%u), RSSI=%.1f dBm LQI=%u frequency_offset=%.0f Hz",
+             format_hex_pretty_to(hex, packet, '.'), static_cast<unsigned>(packet.size()), rssi, status[1] & 0x7F, offset);
     this->listener_->on_packet(packet, offset, rssi, status[1] & 0x7F);
   }
 }
@@ -228,7 +230,8 @@ RadioError DucoRadio::transmit_packet(const std::vector<uint8_t> &packet) {
     return RadioError::PARAMS;
   }
   if (packet.size() < 9 || packet.size() > 32) return RadioError::PARAMS;
-  ESP_LOGD(TAG, "TX payload: %s", format_hex_pretty(packet).c_str());
+  char hex[format_hex_pretty_size(MAX_PAYLOAD_SIZE)];
+  ESP_LOGD(TAG, "TX payload: %s (%u)", format_hex_pretty_to(hex, packet, '.'), static_cast<unsigned>(packet.size()));
   ESP_LOGD(TAG, "TX start: payload=%u bytes, MARCSTATE=%02X TXBYTES=%02X MCSM1=%02X",
            static_cast<unsigned>(packet.size()), this->stable_status_(0x35),
            this->stable_status_(0x3A), this->read_register_(0x17));
