@@ -27,6 +27,7 @@ class DucoRadio : public Component,
   void register_listener(RadioListener *listener) { this->listener_ = listener; }
   void set_frequency_word(uint32_t value) { this->frequency_word_ = value; }
   void set_receive_only(bool value) { this->receive_only_ = value; }
+  void set_tx_power(uint8_t pa_table_value) { this->tx_power_ = pa_table_value; }
   bool tune_receive_frequency(uint32_t value);
   void begin_rx();
   RadioError transmit_packet(const std::vector<uint8_t> &packet);
@@ -40,6 +41,7 @@ class DucoRadio : public Component,
   uint8_t version_{0};
   uint32_t frequency_word_{0x2165AD};
   bool receive_only_{false};
+  uint8_t tx_power_{0xC1};  // PATABLE value, default +10.3 dBm at 868 MHz.
   void write_frequency_();
   uint8_t read_register_(uint8_t address);
   void write_register_(uint8_t address, uint8_t value);

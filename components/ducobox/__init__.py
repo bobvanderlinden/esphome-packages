@@ -16,6 +16,7 @@ CONF_GDO2_PIN = "gdo2_pin"
 CONF_MISO_PIN = "miso_pin"
 CONF_FREQUENCY_WORD = "frequency_word"
 CONF_RECEIVE_ONLY = "receive_only"
+CONF_TX_POWER = "tx_power"
 CONF_ENROLLMENT_PROFILE = "enrollment_profile"
 
 ducobox_ns = cg.esphome_ns.namespace("ducobox")
@@ -37,6 +38,16 @@ ENROLLMENT_PROFILES = {
     "rf_battery": EnrollmentProfile.RF_BATTERY,
 }
 
+# CC1101 PATABLE values at 868 MHz.
+TX_POWERS = {
+    -20: 0x0F,
+    -15: 0x1E,
+    -10: 0x26,
+    0: 0x50,
+    5: 0x81,
+    10: 0xC1,
+}
+
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(DucoboxComponent),
@@ -49,6 +60,9 @@ CONFIG_SCHEMA = cv.Schema(
                 cv.hex_uint32_t, cv.int_range(min=0x21655C, max=0x2165FE)
             ),
             cv.Optional(CONF_RECEIVE_ONLY, default=False): cv.boolean,
+            cv.Optional(CONF_TX_POWER, default="10dBm"): cv.All(
+                cv.decibel, cv.enum(TX_POWERS, int=True)
+            ),
         }).extend(cv.COMPONENT_SCHEMA).extend(spi.spi_device_schema(cs_pin_required=True)),
     }
 ).extend(cv.COMPONENT_SCHEMA)
@@ -64,6 +78,7 @@ async def to_code(config):
     cg.add(radio.set_miso_pin(miso_pin))
     cg.add(radio.set_frequency_word(radio_config[CONF_FREQUENCY_WORD]))
     cg.add(radio.set_receive_only(radio_config[CONF_RECEIVE_ONLY]))
+    cg.add(radio.set_tx_power(radio_config[CONF_TX_POWER]))
 
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)

@@ -117,9 +117,9 @@ void DucoRadio::setup() {
   this->write_frequency_();
   if (!this->select_()) return;
   this->transfer_byte(0x7E);
-  static const uint8_t power_table[8] = {0xC1, 0, 0, 0, 0, 0, 0, 0};
+  const uint8_t power_table[8] = {this->tx_power_, 0, 0, 0, 0, 0, 0, 0};
   this->write_array(power_table, sizeof(power_table));
-  this->disable();  // Original default power, +10.3 dBm at 868 MHz.
+  this->disable();
   this->strobe_(0x33);  // Calibrate once, as the original library does.
   delay(5);
   this->recover_rx_();

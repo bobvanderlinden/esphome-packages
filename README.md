@@ -68,10 +68,15 @@ Both profiles retain this gateway's existing join identity `00007C3E`. They do n
 
 Radio configuration also accepts `frequency_word` (default `0x2165AD`, nominal 868.326447 MHz) within `0x21655C`–`0x2165FE`. This is the CC1101 frequency register word, not Hertz. `receive_only: true` blocks every transmission. The runtime `tune_receive_frequency()` method also blocks transmissions before retuning, even if validation or calibration fails. These options are for a controlled receive-only frequency experiment; they do not determine automatically which frequency a particular Duco network uses.
 
+`tx_power` accepts `-20dBm`, `-15dBm`, `-10dBm`, `0dBm`, `5dBm` or `10dBm` (default, the original setting). More is not better: with the gateway receiving the DucoBox at about -58 dBm, the DucoBox acknowledged only about 1 in 5 messages at `10dBm`, and nearly all of them from `-20dBm` up to `5dBm`. Lower it when requests need many retries.
+
+A ventilation request that is not acknowledged is repeated for about 35 seconds. A newer request or a mode change made on another panel ends it. The mode follows changes made on other panels too.
+
 The two MISO declarations refer to one wire. The radio reads MISO for the CC1101 ready handshake without changing the SPI pin mode. Connect physical GDO2 to GPIO5, leave GDO0 unconnected, and power the CC1101 at 3.3 V. GPIO15 must retain its ESP8266 boot pull-down.
 
 The optional Ducobox platforms are:
 
+- `binary_sensor`: `request_failed`, on after a ventilation request was never acknowledged, until a later one succeeds.
 - `switch`: `installer_mode`.
 - `number`: `temperature`, `override_percentage`.
 - `sensor`: `rssi`, `lqi`, `messages_received`, `messages_sent`.
