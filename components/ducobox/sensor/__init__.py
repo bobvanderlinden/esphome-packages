@@ -20,13 +20,13 @@ CONF_LQI = "lqi"
 CONF_MESSAGES_RECEIVED = "messages_received"
 CONF_MESSAGES_SENT = "messages_sent"
 
-DucoboxRssiSensor = ducobox_ns.class_("DucoboxRssiSensor", sensor.Sensor, cg.Component)
-DucoboxLqiSensor = ducobox_ns.class_("DucoboxLqiSensor", sensor.Sensor, cg.Component)
+DucoboxRssiSensor = ducobox_ns.class_("DucoboxRssiSensor", sensor.Sensor, cg.PollingComponent)
+DucoboxLqiSensor = ducobox_ns.class_("DucoboxLqiSensor", sensor.Sensor, cg.PollingComponent)
 DucoboxMessagesReceivedSensor = ducobox_ns.class_(
-    "DucoboxMessagesReceivedSensor", sensor.Sensor, cg.Component
+    "DucoboxMessagesReceivedSensor", sensor.Sensor, cg.PollingComponent
 )
 DucoboxMessagesSentSensor = ducobox_ns.class_(
-    "DucoboxMessagesSentSensor", sensor.Sensor, cg.Component
+    "DucoboxMessagesSentSensor", sensor.Sensor, cg.PollingComponent
 )
 
 CONFIG_SCHEMA = cv.Schema(
@@ -39,26 +39,26 @@ CONFIG_SCHEMA = cv.Schema(
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             state_class=STATE_CLASS_MEASUREMENT,
             accuracy_decimals=0,
-        ).extend(cv.COMPONENT_SCHEMA),
+        ).extend(cv.polling_component_schema("5s")),
         cv.Optional(CONF_LQI): sensor.sensor_schema(
             DucoboxLqiSensor,
             unit_of_measurement=UNIT_EMPTY,
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             state_class=STATE_CLASS_MEASUREMENT,
             accuracy_decimals=0,
-        ).extend(cv.COMPONENT_SCHEMA),
+        ).extend(cv.polling_component_schema("5s")),
         cv.Optional(CONF_MESSAGES_RECEIVED): sensor.sensor_schema(
             DucoboxMessagesReceivedSensor,
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             state_class=STATE_CLASS_TOTAL_INCREASING,
             accuracy_decimals=0,
-        ).extend(cv.COMPONENT_SCHEMA),
+        ).extend(cv.polling_component_schema("5s")),
         cv.Optional(CONF_MESSAGES_SENT): sensor.sensor_schema(
             DucoboxMessagesSentSensor,
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             state_class=STATE_CLASS_TOTAL_INCREASING,
             accuracy_decimals=0,
-        ).extend(cv.COMPONENT_SCHEMA),
+        ).extend(cv.polling_component_schema("5s")),
     }
 )
 

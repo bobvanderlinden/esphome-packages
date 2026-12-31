@@ -2,7 +2,7 @@
 
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
-#include "esphome/components/cc1101/cc1101.h"
+#include "duco_radio.h"
 #include <array>
 #include <cstdint>
 
@@ -25,6 +25,11 @@ enum class VentilationMode : uint8_t {
   VENT_MIDDLE = 0x05,
   VENT_HIGH = 0x06,
   VENT_NOT_HOME = 0x07,
+};
+
+enum class EnrollmentProfile : uint8_t {
+  LEGACY_CO2,
+  RF_BATTERY,
 };
 
 // Device states
@@ -98,7 +103,7 @@ struct DucoboxPersistentState {
 
 class DucoboxFan;
 
-class DucoboxComponent : public Component, public cc1101::CC1101Listener {
+class DucoboxComponent : public Component, public RadioListener {
  public:
   void setup() override;
   void loop() override;
@@ -109,7 +114,9 @@ class DucoboxComponent : public Component, public cc1101::CC1101Listener {
   void on_packet(const std::vector<uint8_t> &packet, float freq_offset, float rssi, uint8_t lqi) override;
 
   // Configuration setters
-  void set_cc1101(cc1101::CC1101Component *cc1101) { this->cc1101_ = cc1101; }
+  void set_cc1101(DucoRadio *cc1101) { this->cc1101_ = cc1101; }
+
+  void set_enrollment_profile(EnrollmentProfile profile) { this->enrollment_profile_ = profile; }
 
   // Public API
   void start_join();
@@ -141,7 +148,9 @@ class DucoboxComponent : public Component, public cc1101::CC1101Listener {
 
  protected:
   // CC1101 reference
-  cc1101::CC1101Component *cc1101_{nullptr};
+  DucoRadio *cc1101_{nullptr};
+
+  EnrollmentProfile enrollment_profile_{EnrollmentProfile::LEGACY_CO2};
 
   // Device state
   DucoDeviceState device_state_{DucoDeviceState::NOT_INITIALIZED};
@@ -178,7 +187,6 @@ class DucoboxComponent : public Component, public cc1101::CC1101Listener {
   CallbackManager<void()> state_callback_{};
 
   // Internal methods
-  void configure_cc1101_();
   void load_preferences_();
   void save_preferences_();
 
@@ -200,7 +208,7 @@ class DucoboxComponent : public Component, public cc1101::CC1101Listener {
 
   // ACK handling
   void check_for_ack_();
-  void send_ack_(size_t inbox_index);
+  bool send_ack_(size_t inbox_index);
   void wait_for_ack_(size_t outbox_index);
 
   // Packet encoding/decoding
@@ -211,7 +219,7 @@ class DucoboxComponent : public Component, public cc1101::CC1101Listener {
   size_t get_outbox_free_spot_();
   size_t get_inbox_free_spot_();
   void reset_outbox_message_(size_t index);
-  void send_outbox_message_(size_t outbox_index);
+  bool send_outbox_message_(size_t outbox_index);
   void prefill_packet_(OutboxMessage &msg, uint8_t destination_address);
   void prefill_packet_(OutboxMessage &msg, uint8_t destination_address, uint8_t original_source, uint8_t original_dest);
   uint8_t update_message_counter_();

@@ -1,6 +1,8 @@
 #include "ducobox.h"
 #include "esphome/core/log.h"
 #include "esphome/core/application.h"
+#include <algorithm>
+#include <cmath>
 
 namespace esphome {
 namespace ducobox {
@@ -17,7 +19,7 @@ void DucoboxComponent::setup() {
   // Register as CC1101 listener
   if (this->cc1101_ != nullptr) {
     this->cc1101_->register_listener(this);
-    this->configure_cc1101_();
+    this->cc1101_->begin_rx();
   }
 
   // Initialize message queues
@@ -36,33 +38,6 @@ void DucoboxComponent::setup() {
     ESP_LOGI(TAG, "Device initialized, sending subscribe message");
     this->send_subscribe_message();
   }
-}
-
-void DucoboxComponent::configure_cc1101_() {
-  if (this->cc1101_ == nullptr) {
-    return;
-  }
-
-  // Configure CC1101 for Duco protocol
-  // These settings match the DucoCC1101 configuration
-  this->cc1101_->set_frequency(868.326447e6f);  // 868.326447 MHz
-  this->cc1101_->set_modulation_type(cc1101::Modulation::MODULATION_GFSK);
-  this->cc1101_->set_symbol_rate(38383.5f);  // 38.3835 kBaud
-  this->cc1101_->set_fsk_deviation(20630.0f);  // ~20.6 kHz
-  this->cc1101_->set_filter_bandwidth(101562.5f);  // 101.5625 kHz
-  this->cc1101_->set_sync_mode(cc1101::SyncMode::SYNC_MODE_16_16);
-  this->cc1101_->set_sync1(0xD3);
-  this->cc1101_->set_sync0(0x91);
-  this->cc1101_->set_packet_mode(true);
-  this->cc1101_->set_packet_length(MAX_PACKET_SIZE);
-  this->cc1101_->set_crc_enable(true);
-  this->cc1101_->set_num_preamble(2);  // 4 preamble bytes
-  this->cc1101_->set_manchester(false);
-  this->cc1101_->set_whitening(false);
-  this->cc1101_->set_dc_blocking_filter(true);
-
-  // Start receiving
-  this->cc1101_->begin_rx();
 }
 
 void DucoboxComponent::loop() {
@@ -94,6 +69,7 @@ void DucoboxComponent::loop() {
 void DucoboxComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "Ducobox:");
   ESP_LOGCONFIG(TAG, "  Device State: %d", static_cast<int>(this->device_state_));
+  ESP_LOGCONFIG(TAG, "  Actual message counters: received=%u sent=%u", this->messages_received_, this->messages_sent_);
   if (this->device_state_ == DucoDeviceState::INITIALIZED) {
     ESP_LOGCONFIG(TAG, "  Device Address: %u", this->device_address_);
     ESP_LOGCONFIG(TAG, "  Network ID: %02X%02X%02X%02X",
@@ -103,7 +79,7 @@ void DucoboxComponent::dump_config() {
 }
 
 void DucoboxComponent::load_preferences_() {
-  this->pref_ = global_preferences->make_preference<DucoboxPersistentState>(fnv1_hash("ducobox"));
+  this->pref_ = global_preferences->make_preference<DucoboxPersistentState>(fnv1_hash("ducobox"), true);
 
   DucoboxPersistentState state{};
   if (this->pref_.load(&state) && state.valid) {
@@ -124,14 +100,14 @@ void DucoboxComponent::save_preferences_() {
   state.device_address = this->device_address_;
   state.valid = (this->device_state_ == DucoDeviceState::INITIALIZED);
 
-  if (!this->pref_.save(&state)) {
+  if (!this->pref_.save(&state) || !global_preferences->sync()) {
     ESP_LOGW(TAG, "Failed to save persistent state");
   }
 }
 
 void DucoboxComponent::on_packet(const std::vector<uint8_t> &packet, float freq_offset, float rssi, uint8_t lqi) {
-  if (packet.size() < 8) {
-    ESP_LOGD(TAG, "Received packet too short (%u bytes)", packet.size());
+  if (packet.size() < 9 || packet.size() > MAX_PACKET_SIZE) {
+    ESP_LOGD(TAG, "Invalid packet size (%u bytes)", static_cast<unsigned>(packet.size()));
     return;
   }
 
@@ -159,27 +135,11 @@ void DucoboxComponent::on_packet(const std::vector<uint8_t> &packet, float freq_
 }
 
 bool DucoboxComponent::parse_packet_(const std::vector<uint8_t> &packet, float rssi, uint8_t lqi, size_t inbox_index) {
-  // Packet structure (from DucoCC1101):
-  // [0]: Length byte (not included in our data - CC1101 strips it in variable length mode)
-  // [1]: Message type
-  // [2-5]: Network ID
-  // [6]: Source address (bits 7-3) | Destination address (bits 2-0, high)
-  // [7]: Destination address (bits 7-6) | Original source (bits 5-1) | Original dest (bit 0, high)
-  // [8]: Original dest (bits 7-4) | Counter (bits 3-0)
-  // [9]: RSSI from sender
-  // [10+]: Data
-
-  // Note: The length byte may or may not be included depending on CC1101 configuration
-  // We need to check if first byte looks like a valid message type or a length
-  size_t offset = 0;
-
-  // If first byte looks like a length, skip it
-  if (packet[0] == packet.size() - 1 || packet[0] == packet.size()) {
-    offset = 1;
-  }
-
-  if (packet.size() < offset + 9) {
-    ESP_LOGD(TAG, "Packet too short after length adjustment");
+  // The transport supplies only the payload, without length or radio status bytes.
+  // Header: type, network ID (4), packed addresses/counter (3), sender RSSI.
+  constexpr size_t offset = 0;
+  if (inbox_index >= INBOX_SIZE || packet.size() < 9 || packet.size() > MAX_PACKET_SIZE ||
+      packet.size() - 9 > MAX_PACKET_DATA_SIZE || !std::isfinite(rssi)) {
     return false;
   }
 
@@ -198,12 +158,15 @@ bool DucoboxComponent::parse_packet_(const std::vector<uint8_t> &packet, float r
   msg.rssi_sender = packet[offset + 8];
 
   // Copy data
-  msg.data_length = std::min(packet.size() - offset - 9, MAX_PACKET_DATA_SIZE);
+  msg.data.fill(0);
+  msg.data_length = packet.size() - 9;
   for (size_t i = 0; i < msg.data_length; i++) {
     msg.data[i] = packet[offset + 9 + i];
   }
 
-  msg.rssi = static_cast<uint8_t>(rssi + 128);  // Convert from dBm
+  // CC1101 RSSI is a signed half-dBm value with a -74 dBm offset.
+  const float raw_rssi = std::max(-128.0f, std::min(127.0f, std::round((rssi + 74.0f) * 2.0f)));
+  msg.rssi = static_cast<uint8_t>(static_cast<int>(raw_rssi));
   msg.lqi = lqi;
   msg.length = packet.size();
   msg.time_received = millis();
@@ -215,9 +178,12 @@ bool DucoboxComponent::parse_packet_(const std::vector<uint8_t> &packet, float r
 std::vector<uint8_t> DucoboxComponent::encode_packet_(const OutboxMessage &msg) {
   std::vector<uint8_t> packet;
 
-  // Length byte
-  uint8_t length = 9 + msg.data_length;
-  packet.push_back(length);
+  if (msg.data_length > MAX_PACKET_DATA_SIZE || 9 + msg.data_length > MAX_PACKET_SIZE ||
+      msg.source_address > 31 || msg.destination_address > 31 ||
+      msg.original_source_address > 31 || msg.original_destination_address > 31 || msg.counter > 15) {
+    return packet;
+  }
+  packet.reserve(9 + msg.data_length);
 
   // Message type
   packet.push_back(msg.message_type);
@@ -254,7 +220,70 @@ void DucoboxComponent::process_new_messages_() {
 }
 
 void DucoboxComponent::process_message_(size_t inbox_index) {
+  if (inbox_index >= INBOX_SIZE) {
+    return;
+  }
   auto &msg = this->inbox_[inbox_index];
+  // Claim the inbox slot even when rejecting a malformed message.
+  msg.message_processed = true;
+  if (msg.data_length > MAX_PACKET_DATA_SIZE) {
+    return;
+  }
+  if (msg.message_type == DUCO_MSG_NETWORK && msg.data_length < 1) {
+    return;
+  }
+  if (msg.message_type == DUCO_MSG_MESSAGE) {
+    if (msg.data_length < 2) {
+      return;
+    }
+    size_t command_start = 2;
+    for (uint8_t command_number = 0; command_number < 4; command_number++) {
+      const uint8_t command_length = this->get_command_length_(msg.data[0], msg.data[1], command_number);
+      if (command_start + command_length > msg.data_length) {
+        return;
+      }
+      if (command_length != 0) {
+        const uint8_t command = msg.data[command_start];
+        if ((command == 0x12 && command_length < 2) || (command == 0x40 && command_length < 3)) {
+          return;
+        }
+      }
+      command_start += command_length;
+    }
+    if (command_start != msg.data_length) {
+      return;
+    }
+  }
+
+  // JOIN4 is addressed to zero, including retries after we acquired an address.
+  if (msg.message_type == DUCO_MSG_JOIN4 && this->matching_network_id_(msg.network_id) &&
+      this->join_packet_valid_network_id_(inbox_index) && msg.data_length >= 6 &&
+      msg.data[4] >= 2 && msg.data[4] <= 31) {
+    if (this->device_state_ == DucoDeviceState::JOIN3) {
+      this->process_join4_packet_(inbox_index);
+    } else if ((this->device_state_ == DucoDeviceState::JOIN_SUCCESSFUL ||
+                this->device_state_ == DucoDeviceState::INITIALIZED) && msg.data[4] == this->device_address_) {
+      this->send_ack_(inbox_index);
+    }
+    return;
+  }
+
+  if (this->device_state_ == DucoDeviceState::JOIN1) {
+    if (msg.message_type == DUCO_MSG_JOIN2) {
+      this->process_join2_packet_(inbox_index);
+    }
+    return;
+  }
+
+  if (this->device_state_ != DucoDeviceState::INITIALIZED &&
+      this->device_state_ != DucoDeviceState::DISJOIN_WAITING_FOR_ACK &&
+      this->device_state_ != DucoDeviceState::DISJOIN_WAITING_FOR_CONFIRMATION) {
+    return;
+  }
+  if (this->device_state_ != DucoDeviceState::INITIALIZED &&
+      (msg.message_type == DUCO_MSG_NETWORK || msg.message_type == DUCO_MSG_MESSAGE)) {
+    return;
+  }
 
   // Check if network ID matches our network
   if (this->matching_network_id_(msg.network_id)) {
@@ -289,13 +318,6 @@ void DucoboxComponent::process_message_(size_t inbox_index) {
             ESP_LOGD(TAG, "Received JOIN4");
             if (this->device_state_ == DucoDeviceState::DISJOIN_WAITING_FOR_CONFIRMATION) {
               this->finish_disjoin_(inbox_index);
-            } else if (this->device_state_ == DucoDeviceState::JOIN3) {
-              this->process_join4_packet_(inbox_index);
-            } else {
-              // Duplicate JOIN4 - resend ACK if address matches
-              if (msg.data[5] == this->device_address_) {
-                this->send_ack_(inbox_index);
-              }
             }
             break;
 
@@ -306,19 +328,15 @@ void DucoboxComponent::process_message_(size_t inbox_index) {
       }
     }
   }
-  // Network ID doesn't match - check for join messages
-  else {
-    if (msg.message_type == DUCO_MSG_JOIN2 && this->device_state_ == DucoDeviceState::JOIN1) {
-      ESP_LOGD(TAG, "Received JOIN2");
-      this->process_join2_packet_(inbox_index);
-    }
-  }
-
   msg.message_processed = true;
 }
 
 void DucoboxComponent::process_network_packet_(size_t inbox_index) {
   auto &msg = this->inbox_[inbox_index];
+
+  if (this->device_state_ != DucoDeviceState::INITIALIZED || msg.data_length < 1) {
+    return;
+  }
 
   // First data byte indicates installer mode status
   if (msg.data_length > 0) {
@@ -370,13 +388,18 @@ void DucoboxComponent::process_received_ack_(size_t inbox_index) {
   for (size_t i = 0; i < OUTBOX_SIZE; i++) {
     auto &out_msg = this->outbox_[i];
     if (out_msg.has_sent && out_msg.wait_for_ack && !out_msg.ack_received) {
-      if (out_msg.counter == in_msg.counter) {
+      if (out_msg.counter == in_msg.counter && out_msg.destination_address == in_msg.source_address &&
+          out_msg.original_destination_address == in_msg.original_source_address &&
+          out_msg.original_source_address == in_msg.original_destination_address &&
+          out_msg.network_id == in_msg.network_id) {
         out_msg.ack_received = true;
         ESP_LOGD(TAG, "ACK received for outbox %u", i);
 
         // Handle disjoin state transition
-        if (this->device_state_ == DucoDeviceState::DISJOIN_WAITING_FOR_ACK) {
+        if (this->device_state_ == DucoDeviceState::DISJOIN_WAITING_FOR_ACK &&
+            out_msg.message_type == DUCO_MSG_MESSAGE && out_msg.data_length == 3 && out_msg.data[2] == 0x3B) {
           this->device_state_ = DucoDeviceState::DISJOIN_WAITING_FOR_CONFIRMATION;
+          this->notify_state_change_();
         }
         return;
       }
@@ -408,13 +431,13 @@ void DucoboxComponent::check_for_ack_() {
   }
 }
 
-void DucoboxComponent::send_ack_(size_t inbox_index) {
+bool DucoboxComponent::send_ack_(size_t inbox_index) {
   auto &in_msg = this->inbox_[inbox_index];
 
   size_t outbox_index = this->get_outbox_free_spot_();
   if (outbox_index >= OUTBOX_SIZE) {
     ESP_LOGW(TAG, "No free outbox slot for ACK");
-    return;
+    return false;
   }
 
   this->reset_outbox_message_(outbox_index);
@@ -423,16 +446,23 @@ void DucoboxComponent::send_ack_(size_t inbox_index) {
   out_msg.message_type = DUCO_MSG_ACK;
   out_msg.data_length = 0;
 
-  this->prefill_packet_(out_msg, in_msg.source_address,
-                        in_msg.original_destination_address, in_msg.original_source_address);
+  // A broadcast assignment has original destination zero. The newly assigned
+  // battery endpoint nevertheless identifies itself in the ACK, as captured.
+  const uint8_t original_source = this->enrollment_profile_ == EnrollmentProfile::RF_BATTERY
+                                      ? this->device_address_ : in_msg.original_destination_address;
+  this->prefill_packet_(out_msg, in_msg.source_address, original_source, in_msg.original_source_address);
   out_msg.counter = in_msg.counter;
 
-  this->send_outbox_message_(outbox_index);
-  ESP_LOGD(TAG, "Sent ACK for inbox %u", inbox_index);
+  const bool sent = this->send_outbox_message_(outbox_index);
+  if (sent) ESP_LOGD(TAG, "Sent ACK for inbox %u", inbox_index);
+  return sent;
 }
 
 void DucoboxComponent::parse_message_command_(size_t inbox_index) {
   auto &in_msg = this->inbox_[inbox_index];
+  if (this->device_state_ != DucoDeviceState::INITIALIZED || in_msg.data_length < 2) {
+    return;
+  }
 
   // Parse command length bytes to find individual commands
   uint8_t start_byte = 2;  // Skip command length bytes (data[0] and data[1])
@@ -445,6 +475,7 @@ void DucoboxComponent::parse_message_command_(size_t inbox_index) {
   this->reset_outbox_message_(outbox_index);
   auto &out_msg = this->outbox_[outbox_index];
   bool need_response = false;
+  uint8_t response_number = 0;
 
   for (uint8_t cmd_num = 0; cmd_num < 4; cmd_num++) {
     uint8_t cmd_length = this->get_command_length_(in_msg.data[0], in_msg.data[1], cmd_num);
@@ -452,21 +483,60 @@ void DucoboxComponent::parse_message_command_(size_t inbox_index) {
     if (cmd_length > 0 && start_byte + cmd_length <= in_msg.data_length) {
       uint8_t command = in_msg.data[start_byte];
 
+      if ((command == 0x12 && cmd_length < 2) || (command == 0x40 && cmd_length < 3)) {
+        out_msg.has_sent = true;
+        return;
+      }
       switch (command) {
         case 0x12:  // Ventilation mode change confirmation
           ESP_LOGD(TAG, "Received ventilation mode change command");
-          if (this->process_new_ventilation_mode_(inbox_index, cmd_num, start_byte)) {
-            this->prepare_ventilation_mode_message_(outbox_index, cmd_num, this->permanent_ventilation_mode_,
+          if (out_msg.data_length + 6 <= MAX_PACKET_DATA_SIZE &&
+              this->process_new_ventilation_mode_(inbox_index, cmd_num, start_byte)) {
+            this->prepare_ventilation_mode_message_(outbox_index, response_number++, this->permanent_ventilation_mode_,
                                                     false, this->current_ventilation_mode_, 0,
                                                     this->temperature_, false, false, 0);
             need_response = true;
           }
           break;
 
-        case 0x40:  // Parameter request
-          ESP_LOGD(TAG, "Received parameter request (not implemented)");
-          // TODO: Implement parameter response
+        case 0x40: {  // Parameter request
+          if (out_msg.data_length + 5 > MAX_PACKET_DATA_SIZE) {
+            break;
+          }
+          const uint8_t parameter_high = in_msg.data[start_byte + 1];
+          const uint8_t parameter = in_msg.data[start_byte + 2];
+          uint16_t value = 0;
+          // Retain the original gateway identity and protocol constants.
+          // Measurements and counters without a real source remain zero.
+          if (parameter_high == 0) {
+            static const uint8_t device_serial[] = {'V', 'G', 'A', 'T', 'E', 'W', 'A', 'Y', '0', '0', '8', '2'};
+            switch (parameter) {
+              case 0x00: value = 0x2EFE; break;  // Product ID
+              case 0x01: value = 1; break;       // Software version 1.2.0
+              case 0x02: value = 2; break;
+              case 0x05:
+                value = this->enrollment_profile_ == EnrollmentProfile::RF_BATTERY ? 0x0F : 0x11;
+                break;
+              case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: {
+                const size_t serial_index = (parameter - 0x08) * 2;
+                value = (device_serial[serial_index + 1] << 8) | device_serial[serial_index];
+                break;
+              }
+              case 0x16: value = 0xC1; break;  // Default radio power
+              case 0x89: value = 850; break;   // Original CO2 setpoint
+              case 0xA4: value = 1; break;
+              default: break;
+            }
+          }
+          this->set_command_length_(out_msg, response_number++, 5);
+          out_msg.data[out_msg.data_length++] = 0x41;
+          out_msg.data[out_msg.data_length++] = parameter_high;
+          out_msg.data[out_msg.data_length++] = parameter;
+          out_msg.data[out_msg.data_length++] = value >> 8;
+          out_msg.data[out_msg.data_length++] = value & 0xFF;
+          need_response = true;
           break;
+        }
 
         default:
           ESP_LOGD(TAG, "Unknown command: 0x%02X", command);
@@ -494,13 +564,22 @@ bool DucoboxComponent::process_new_ventilation_mode_(size_t inbox_index, uint8_t
                                                       uint8_t start_byte) {
   auto &msg = this->inbox_[inbox_index];
 
-  if (start_byte + 1 >= msg.data_length) {
+  if (start_byte + 1 >= msg.data_length ||
+      this->get_command_length_(msg.data[0], msg.data[1], command_number) < 2) {
     return false;
   }
 
   uint8_t mode_byte = msg.data[start_byte + 1];
   auto new_mode = static_cast<VentilationMode>(mode_byte & 0x07);
+  if (this->enrollment_profile_ == EnrollmentProfile::RF_BATTERY && (mode_byte & 0x07) == 0x01) {
+    new_mode = VentilationMode::VENT_AUTO;
+  }
   bool new_permanent = (mode_byte & 0x08) != 0;
+  if (new_mode != VentilationMode::VENT_AUTO && new_mode != VentilationMode::VENT_LOW &&
+      new_mode != VentilationMode::VENT_MIDDLE && new_mode != VentilationMode::VENT_HIGH &&
+      new_mode != VentilationMode::VENT_NOT_HOME) {
+    return false;
+  }
 
   if (new_mode != this->current_ventilation_mode_ || new_permanent != this->permanent_ventilation_mode_) {
     ESP_LOGI(TAG, "Ventilation mode changed: %u (permanent: %s)",
@@ -516,11 +595,11 @@ bool DucoboxComponent::process_new_ventilation_mode_(size_t inbox_index, uint8_t
 
 // Join sequence implementation
 void DucoboxComponent::start_join() {
+  if (this->device_state_ == DucoDeviceState::INITIALIZED ||
+      this->cc1101_ == nullptr || this->cc1101_->is_failed()) {
+    return;
+  }
   ESP_LOGI(TAG, "Starting join sequence");
-
-  // Reset network ID and device address
-  this->network_id_.fill(0);
-  this->device_address_ = 0;
 
   size_t outbox_index = this->get_outbox_free_spot_();
   if (outbox_index >= OUTBOX_SIZE) {
@@ -528,6 +607,14 @@ void DucoboxComponent::start_join() {
     return;
   }
 
+  this->network_id_.fill(0);
+  this->device_address_ = 0;
+  for (auto &out_msg : this->outbox_) {
+    out_msg.has_sent = true;
+    out_msg.wait_for_ack = false;
+  }
+  this->device_state_ = DucoDeviceState::JOIN1;
+  this->notify_state_change_();
   this->reset_outbox_message_(outbox_index);
   auto &msg = this->outbox_[outbox_index];
 
@@ -538,15 +625,23 @@ void DucoboxComponent::start_join() {
   msg.original_destination_address = 0x00;
   msg.counter = this->message_counter_;
   msg.network_id = JOIN_NETWORK_ID;
-  msg.data[0] = 0x00;  // Command length bytes
-  msg.data[1] = 0x00;
-  msg.data[2] = 0x0C;  // Device type indicator
-  msg.data_length = 3;
+  if (this->enrollment_profile_ == EnrollmentProfile::RF_BATTERY) {
+    msg.data[0] = 0x08;
+    msg.data_length = 1;
+  } else {
+    msg.data[0] = 0x00;  // Command length bytes
+    msg.data[1] = 0x00;
+    msg.data[2] = 0x0C;  // Device type indicator
+    msg.data_length = 3;
+  }
 
-  this->send_outbox_message_(outbox_index);
-  this->device_state_ = DucoDeviceState::JOIN1;
-  this->notify_state_change_();
-  ESP_LOGI(TAG, "JOIN1 packet sent");
+  if (this->send_outbox_message_(outbox_index)) {
+    ESP_LOGI(TAG, "JOIN1 transmitted, waiting for JOIN2");
+  } else {
+    this->device_state_ = DucoDeviceState::NOT_INITIALIZED;
+    this->notify_state_change_();
+    ESP_LOGW(TAG, "JOIN1 transmission failed; no automatic retry");
+  }
 }
 
 void DucoboxComponent::process_join2_packet_(size_t inbox_index) {
@@ -578,15 +673,13 @@ bool DucoboxComponent::join_packet_valid_network_id_(size_t inbox_index) {
 void DucoboxComponent::send_join3_packet_(size_t inbox_index) {
   auto &in_msg = this->inbox_[inbox_index];
 
-  // Update our network ID from the JOIN2 response
-  this->network_id_ = in_msg.network_id;
-
   size_t outbox_index = this->get_outbox_free_spot_();
   if (outbox_index >= OUTBOX_SIZE) {
     ESP_LOGW(TAG, "No free outbox slot for JOIN3");
     return;
   }
 
+  this->network_id_ = in_msg.network_id;
   this->reset_outbox_message_(outbox_index);
   auto &msg = this->outbox_[outbox_index];
 
@@ -596,19 +689,25 @@ void DucoboxComponent::send_join3_packet_(size_t inbox_index) {
   msg.original_destination_address = 0x01;
   msg.message_type = DUCO_MSG_JOIN3;
   msg.network_id = this->network_id_;
-  msg.counter = 0x0D;  // JOIN3 always uses counter 13
+  // Battery captures use different counters; retain the legacy fixed counter only for CO2.
+  msg.counter = this->enrollment_profile_ == EnrollmentProfile::RF_BATTERY ? this->update_message_counter_() : 0x0D;
 
   // Include our join network ID
   for (size_t i = 0; i < 4; i++) {
     msg.data[i] = JOIN_NETWORK_ID[i];
   }
-  msg.data[4] = 0x0C;  // Device type
+  msg.data[4] = this->enrollment_profile_ == EnrollmentProfile::RF_BATTERY ? 0x08 : 0x0C;
   msg.data_length = 5;
 
-  this->send_outbox_message_(outbox_index);
-  this->device_state_ = DucoDeviceState::JOIN3;
-  this->notify_state_change_();
-  ESP_LOGI(TAG, "JOIN3 packet sent");
+  if (this->send_outbox_message_(outbox_index)) {
+    this->device_state_ = DucoDeviceState::JOIN3;
+    this->notify_state_change_();
+    ESP_LOGI(TAG, "JOIN3 transmitted, waiting for JOIN4");
+  } else {
+    this->device_state_ = DucoDeviceState::NOT_INITIALIZED;
+    this->notify_state_change_();
+    ESP_LOGW(TAG, "JOIN3 transmission failed; no automatic retry");
+  }
 }
 
 void DucoboxComponent::process_join4_packet_(size_t inbox_index) {
@@ -631,7 +730,7 @@ void DucoboxComponent::send_join4_finish_packet_(size_t inbox_index) {
   auto &in_msg = this->inbox_[inbox_index];
 
   // Extract our new device address from JOIN4 data
-  if (in_msg.data_length < 5) {
+  if (in_msg.data_length < 6 || in_msg.data[4] < 2 || in_msg.data[4] > 31) {
     ESP_LOGW(TAG, "JOIN4 data too short");
     return;
   }
@@ -641,14 +740,21 @@ void DucoboxComponent::send_join4_finish_packet_(size_t inbox_index) {
 
   ESP_LOGI(TAG, "New device address: %u", this->device_address_);
 
-  // Send ACK
-  this->send_ack_(inbox_index);
+  // Do not persist a completed enrollment unless the assignment ACK was sent.
+  if (!this->send_ack_(inbox_index)) {
+    this->device_state_ = DucoDeviceState::JOIN3;
+    ESP_LOGW(TAG, "Assignment ACK failed; waiting for the master to repeat JOIN4");
+    return;
+  }
 
   this->device_state_ = DucoDeviceState::JOIN_SUCCESSFUL;
   this->notify_state_change_();
 }
 
 void DucoboxComponent::start_disjoin() {
+  if (this->device_state_ != DucoDeviceState::INITIALIZED || this->cc1101_ == nullptr) {
+    return;
+  }
   ESP_LOGI(TAG, "Starting disjoin");
 
   size_t outbox_index = this->get_outbox_free_spot_();
@@ -669,17 +775,23 @@ void DucoboxComponent::start_disjoin() {
   msg.counter = this->update_message_counter_();
   msg.wait_for_ack = true;
 
-  this->send_outbox_message_(outbox_index);
   this->device_state_ = DucoDeviceState::DISJOIN_WAITING_FOR_ACK;
   this->notify_state_change_();
+  this->send_outbox_message_(outbox_index);
   ESP_LOGI(TAG, "Disjoin packet sent");
 }
 
 void DucoboxComponent::finish_disjoin_(size_t inbox_index) {
   auto &msg = this->inbox_[inbox_index];
 
-  if (this->matching_network_id_(msg.network_id) && msg.destination_address == this->device_address_) {
+  if (this->matching_network_id_(msg.network_id) && msg.destination_address == this->device_address_ &&
+      msg.source_address == 0x01 && this->device_state_ == DucoDeviceState::DISJOIN_WAITING_FOR_CONFIRMATION) {
     this->send_ack_(inbox_index);
+
+    for (auto &out_msg : this->outbox_) {
+      out_msg.has_sent = true;
+      out_msg.wait_for_ack = false;
+    }
 
     // Clear network ID and device address
     this->network_id_.fill(0);
@@ -693,6 +805,12 @@ void DucoboxComponent::finish_disjoin_(size_t inbox_index) {
 
 // Ventilation control
 void DucoboxComponent::send_ventilation_mode(VentilationMode mode, bool permanent) {
+  if (this->device_state_ != DucoDeviceState::INITIALIZED ||
+      (mode != VentilationMode::VENT_AUTO && mode != VentilationMode::VENT_LOW &&
+       mode != VentilationMode::VENT_MIDDLE && mode != VentilationMode::VENT_HIGH &&
+       mode != VentilationMode::VENT_NOT_HOME)) {
+    return;
+  }
   ESP_LOGI(TAG, "Requesting ventilation mode: %u (permanent: %s)",
            static_cast<uint8_t>(mode), permanent ? "yes" : "no");
 
@@ -715,6 +833,9 @@ void DucoboxComponent::send_ventilation_mode(VentilationMode mode, bool permanen
 }
 
 void DucoboxComponent::send_ventilation_mode_with_percentage(uint8_t percentage) {
+  if (this->device_state_ != DucoDeviceState::INITIALIZED || percentage > 100) {
+    return;
+  }
   ESP_LOGI(TAG, "Requesting ventilation override: %u%%", percentage);
 
   size_t outbox_index = this->get_outbox_free_spot_();
@@ -737,6 +858,9 @@ void DucoboxComponent::send_ventilation_mode_with_percentage(uint8_t percentage)
 }
 
 void DucoboxComponent::send_subscribe_message() {
+  if (this->device_state_ != DucoDeviceState::INITIALIZED) {
+    return;
+  }
   ESP_LOGD(TAG, "Sending subscribe message");
 
   size_t outbox_index = this->get_outbox_free_spot_();
@@ -758,6 +882,9 @@ void DucoboxComponent::send_subscribe_message() {
 }
 
 void DucoboxComponent::enable_installer_mode() {
+  if (this->device_state_ != DucoDeviceState::INITIALIZED) {
+    return;
+  }
   ESP_LOGI(TAG, "Enabling installer mode");
 
   size_t outbox_index = this->get_outbox_free_spot_();
@@ -780,6 +907,9 @@ void DucoboxComponent::enable_installer_mode() {
 }
 
 void DucoboxComponent::disable_installer_mode() {
+  if (this->device_state_ != DucoDeviceState::INITIALIZED) {
+    return;
+  }
   ESP_LOGI(TAG, "Disabling installer mode");
 
   size_t outbox_index = this->get_outbox_free_spot_();
@@ -815,6 +945,10 @@ void DucoboxComponent::prepare_ventilation_mode_message_(size_t outbox_index, ui
                                                           VentilationMode mode, uint8_t percentage,
                                                           int temp, bool subscribe,
                                                           bool activate_installer_mode, uint8_t button_presses) {
+  if (outbox_index >= OUTBOX_SIZE || command_number >= 4 ||
+      this->outbox_[outbox_index].data_length + 6 > MAX_PACKET_DATA_SIZE) {
+    return;
+  }
   auto &msg = this->outbox_[outbox_index];
 
   uint8_t permanent_bit = set_permanent ? 0x20 : 0x00;
@@ -847,7 +981,11 @@ void DucoboxComponent::prepare_ventilation_mode_message_(size_t outbox_index, ui
 
   msg.data[msg.data_length++] = 0x22;  // Ventilation mode change command
   msg.data[msg.data_length++] = percentage;
-  msg.data[msg.data_length++] = permanent_bit | installer_bit | set_mode_bit | static_cast<uint8_t>(mode);
+  const uint8_t wire_mode = this->enrollment_profile_ == EnrollmentProfile::RF_BATTERY &&
+                                    mode == VentilationMode::VENT_AUTO
+                                ? 0x01
+                                : static_cast<uint8_t>(mode);
+  msg.data[msg.data_length++] = permanent_bit | installer_bit | set_mode_bit | wire_mode;
   msg.data[msg.data_length++] = static_cast<uint8_t>(temp - 100);
   msg.data[msg.data_length++] = subscribe_byte;
 
@@ -898,20 +1036,36 @@ void DucoboxComponent::reset_outbox_message_(size_t index) {
   msg.send_retries = 0;
 }
 
-void DucoboxComponent::send_outbox_message_(size_t outbox_index) {
+bool DucoboxComponent::send_outbox_message_(size_t outbox_index) {
+  if (outbox_index >= OUTBOX_SIZE) {
+    return false;
+  }
   auto &msg = this->outbox_[outbox_index];
 
+  if (this->enrollment_profile_ == EnrollmentProfile::RF_BATTERY) {
+    msg.rssi = 0xFF;
+  }
   auto packet = this->encode_packet_(msg);
+  if (this->cc1101_ == nullptr || packet.empty()) {
+    msg.has_sent = true;
+    msg.wait_for_ack = false;
+    ESP_LOGW(TAG, "Cannot transmit packet: missing transport or invalid payload");
+    return false;
+  }
   auto result = this->cc1101_->transmit_packet(packet);
 
-  if (result == cc1101::CC1101Error::NONE) {
+  if (result == RadioError::NONE) {
     msg.has_sent = true;
     if (msg.wait_for_ack) {
       msg.ack_timer = millis();
     }
     this->messages_sent_++;
+    return true;
   } else {
+    msg.has_sent = true;
+    msg.wait_for_ack = false;
     ESP_LOGW(TAG, "Failed to transmit packet: %d", static_cast<int>(result));
+    return false;
   }
 }
 
@@ -937,14 +1091,20 @@ uint8_t DucoboxComponent::update_message_counter_() {
 }
 
 void DucoboxComponent::set_command_length_(OutboxMessage &msg, uint8_t command_number, uint8_t command_length) {
+  if (command_number >= 4 || command_length > 15) {
+    return;
+  }
   uint8_t byte_index = (command_number > 1) ? 1 : 0;
   uint8_t shift = ((command_number % 2) == 0) ? 4 : 0;
-  uint8_t mask = 0xF0 >> shift;
+  uint8_t mask = 0x0F << shift;
 
   msg.data[byte_index] = (msg.data[byte_index] & ~mask) | ((command_length << shift) & mask);
 }
 
 uint8_t DucoboxComponent::get_command_length_(uint8_t byte1, uint8_t byte2, uint8_t command_number) {
+  if (command_number >= 4) {
+    return 0;
+  }
   uint8_t byte = (command_number > 1) ? byte2 : byte1;
   if ((command_number % 2) == 0) {
     return byte >> 4;

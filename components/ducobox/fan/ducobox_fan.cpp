@@ -18,6 +18,8 @@ const char *const DucoboxFan::PRESET_PERM_HIGH = "Permanent High";
 
 void DucoboxFan::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Ducobox Fan...");
+  this->set_supported_preset_modes({PRESET_AUTO, PRESET_LOW, PRESET_MIDDLE, PRESET_HIGH,
+                                   PRESET_NOT_HOME, PRESET_PERM_LOW, PRESET_PERM_MIDDLE, PRESET_PERM_HIGH});
 
   if (this->parent_ != nullptr) {
     this->parent_->register_fan(this);
@@ -37,16 +39,7 @@ fan::FanTraits DucoboxFan::get_traits() {
   traits.set_speed(false);  // Use presets instead of speed levels
   traits.set_oscillation(false);
   traits.set_direction(false);
-  traits.set_supported_preset_modes({
-      PRESET_AUTO,
-      PRESET_LOW,
-      PRESET_MIDDLE,
-      PRESET_HIGH,
-      PRESET_NOT_HOME,
-      PRESET_PERM_LOW,
-      PRESET_PERM_MIDDLE,
-      PRESET_PERM_HIGH,
-  });
+  this->wire_preset_modes_(traits);
   return traits;
 }
 
@@ -55,18 +48,11 @@ void DucoboxFan::control(const fan::FanCall &call) {
     return;
   }
 
-  // Check if this is a state change (on/off)
-  if (call.get_state().has_value()) {
-    bool new_state = *call.get_state();
-    if (new_state) {
-      // Turn on - use current mode or default to AUTO
-      if (!this->has_preset_mode()) {
-        this->parent_->send_ventilation_mode(VentilationMode::VENT_AUTO, false);
-      }
-    } else {
-      // Turn off - set to AUTO mode (Ducobox doesn't have a true "off" state)
-      this->parent_->send_ventilation_mode(VentilationMode::VENT_AUTO, false);
-    }
+  // The DucoBox has no true off state. Off selects Away; On resumes Auto.
+  // An explicit preset takes precedence so a call sends only one request.
+  if (call.get_state().has_value() && !call.has_preset_mode()) {
+    const auto mode = *call.get_state() ? VentilationMode::VENT_AUTO : VentilationMode::VENT_NOT_HOME;
+    this->parent_->send_ventilation_mode(mode, false);
   }
 
   // Check if preset mode is being set
@@ -113,8 +99,8 @@ void DucoboxFan::on_state_change_() {
   auto mode = this->parent_->get_current_ventilation_mode();
   bool permanent = this->parent_->get_permanent_mode();
 
-  // Update state (always "on" since Ducobox is always running)
-  bool is_on = (mode != VentilationMode::VENT_AUTO);
+  // Away is exposed as off, although ventilation may continue in that mode.
+  const bool is_on = (mode != VentilationMode::VENT_NOT_HOME);
   if (this->state != is_on) {
     this->state = is_on;
   }
@@ -139,15 +125,7 @@ void DucoboxFan::on_state_change_() {
       break;
   }
 
-  // Use the protected setter from Fan base class
-  // We need to match the preset string from traits
-  auto traits = this->get_traits();
-  for (const char *supported_preset : traits.supported_preset_modes()) {
-    if (strcmp(supported_preset, preset) == 0) {
-      this->set_preset_mode_(supported_preset);
-      break;
-    }
-  }
+  this->set_preset_mode_(preset);
 
   this->publish_state();
 }

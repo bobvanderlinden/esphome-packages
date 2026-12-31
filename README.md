@@ -1,91 +1,88 @@
-# ESPHome Packages
+# ESPHome packages
 
-Custom ESPHome components and packages.
+External ESPHome components. The Ducobox component controls Duco ventilation through an 868 MHz CC1101.
 
-## Components
+## Ducobox
 
-### ducobox
+Tested with ESPHome 2026.9.1, Arduino ESP8266 3.1.2, and a 4 MB ESP8266 gateway. The component uses ESPHome SPI directly. It does not depend on ESPHome's stock CC1101 component or on the ESPEasy runtime.
 
-Component for controlling Ducobox ventilation units via RF (CC1101).
+The radio driver preserves the original [Ducobox ESPEasy plugin](https://github.com/arnemauer/Ducobox-ESPEasy-Plugin) register configuration and GDO2 wiring. Its protocol is derived from Arne Mauer's DucoCC1101 implementation.
 
-**Dependencies:** Requires the `cc1101` component from ESPHome.
-
-## Usage
-
-Add the following to your ESPHome configuration to use the ducobox component:
+Use the package from a local checkout:
 
 ```yaml
 packages:
-  ducobox: github://bobvanderlinden/esphome-packages/ducobox.yaml@main
-```
+  ducobox: !include ../esphome-packages/ducobox.yaml
 
-Then configure the component:
-
-```yaml
-cc1101:
-  id: rf_module
-  cs_pin: GPIO5
-  gdo0_pin: GPIO4
-  frequency: 868.326447MHz
-  modulation_type: GFSK
-  symbol_rate: 38383.5
-  fsk_deviation: 20.6kHz
-  filter_bandwidth: 101.5625kHz
-  sync_mode: "16/16"
-  sync1: 0xD3
-  sync0: 0x91
-  packet_mode: true
-  packet_length: 32
-  crc_enable: true
-  num_preamble: 2
-  whitening: false
+spi:
+  clk_pin: GPIO14
+  mosi_pin: GPIO13
+  miso_pin:
+    number: GPIO12
+    allow_other_uses: true
+  interface: hardware
 
 ducobox:
   id: ducobox_unit
-  cc1101_id: rf_module
+  radio:
+    cs_pin: GPIO15
+    gdo2_pin: GPIO5
+    miso_pin:
+      number: GPIO12
+      allow_other_uses: true
 
 fan:
   - platform: ducobox
-    name: "Ducobox Ventilation"
+    name: Ventilation
     ducobox_id: ducobox_unit
 
 button:
   - platform: ducobox
     ducobox_id: ducobox_unit
     join:
-      name: "Ducobox Join"
+      name: Join
     disjoin:
-      name: "Ducobox Disjoin"
-
-switch:
-  - platform: ducobox
-    ducobox_id: ducobox_unit
-    installer_mode:
-      name: "Ducobox Installer Mode"
-
-number:
-  - platform: ducobox
-    ducobox_id: ducobox_unit
-    temperature:
-      name: "Ducobox Temperature"
-    override_percentage:
-      name: "Ducobox Override %"
-
-sensor:
-  - platform: ducobox
-    ducobox_id: ducobox_unit
-    rssi:
-      name: "Ducobox RSSI"
-    lqi:
-      name: "Ducobox LQI"
-    messages_received:
-      name: "Ducobox Messages Received"
-    messages_sent:
-      name: "Ducobox Messages Sent"
-
-text_sensor:
-  - platform: ducobox
-    ducobox_id: ducobox_unit
-    status:
-      name: "Ducobox Status"
+      name: Disjoin
+      disabled_by_default: true
 ```
+
+`ducobox.enrollment_profile` accepts `legacy_co2` (default) or `rf_battery`:
+
+```yaml
+ducobox:
+  id: ducobox_unit
+  enrollment_profile: rf_battery
+  radio: # Use the radio pins shown above.
+    cs_pin: GPIO15
+    gdo2_pin: GPIO5
+    miso_pin:
+      number: GPIO12
+      allow_other_uses: true
+```
+
+`legacy_co2` keeps the original enrollment and mode encoding unchanged. The opt-in `rf_battery` profile follows observed CRC-valid RF_BATTERY enrollment: JOIN1 contains only device byte `08`, JOIN3 uses device byte `08` and an incrementing 1..15 counter, outgoing sender RSSI (including ACKs) is `FF`, and requested parameter `0005` returns `000F` instead of `0011`. Battery Auto uses wire mode `01` (a normal set-mode request has byte `09`) and maps received mode `01` to internal Auto. This also applies to permanent-mode and subscription messages.
+
+Battery assignment ACKs use the newly assigned endpoint as original source, matching the captured controller. A failed assignment ACK does not complete enrollment; a repeated valid assignment can be acknowledged later.
+
+Both profiles retain this gateway's existing join identity `00007C3E`. They do not copy the captured physical controller identity. JOIN4 still requires the matching network, gateway identity, and full assignment data; a data-free addressed type `04` is a removal message, not an assignment. This profile is based on captures, not a claim that every battery-controller function is implemented. Other parameter responses remain unchanged. Host tests cover packet encoding and parsing. Enrollment has also succeeded on one DucoBox Silent, with a gateway-specific identity; its saved connection survived firmware upload and reboot. A user-authorized High request was acknowledged by that master, followed by its HIGH confirmation and the gateway's updated fan state.
+
+Radio configuration also accepts `frequency_word` (default `0x2165AD`, nominal 868.326447 MHz) within `0x21655C`–`0x2165FE`. This is the CC1101 frequency register word, not Hertz. `receive_only: true` blocks every transmission. The runtime `tune_receive_frequency()` method also blocks transmissions before retuning, even if validation or calibration fails. These options are for a controlled receive-only frequency experiment; they do not determine automatically which frequency a particular Duco network uses.
+
+The two MISO declarations refer to one wire. The radio reads MISO for the CC1101 ready handshake without changing the SPI pin mode. Connect physical GDO2 to GPIO5, leave GDO0 unconnected, and power the CC1101 at 3.3 V. GPIO15 must retain its ESP8266 boot pull-down.
+
+The optional Ducobox platforms are:
+
+- `switch`: `installer_mode`.
+- `number`: `temperature`, `override_percentage`.
+- `sensor`: `rssi`, `lqi`, `messages_received`, `messages_sent`.
+- `text_sensor`: `status`.
+
+Each platform takes `ducobox_id: ducobox_unit`; each listed entity accepts the usual ESPHome entity configuration.
+
+Put the ventilation unit into installer/pairing mode, then press Join. Status becomes `Connected` after joining. The network ID and address persist across reboots. Existing ESPEasy pairing settings are not imported. Join does nothing if already paired.
+
+Fan off selects Not Home (Away), not stopping ventilation. Fan on selects Auto. Only Not Home reports off; Auto and all manual modes report on. An explicit preset takes precedence over on/off when both appear in one call. Presets select automatic or manual ventilation modes. Override percentage is a requested override, not a measured speed. Temperature is a configured controller value, not a physical measurement. Unavailable measurements requested through Duco's parameter protocol return zero.
+
+Statistics sensors poll every five seconds by default; set `update_interval` on an individual sensor to change it. RSSI/LQI remain unknown until a packet arrives. Counters start at zero.
+
+The transport uses 30/32 sync detection, variable-length packets up to 32 bytes, CRC and appended RSSI/LQI. It bounds radio waits and checks packet/command sizes. No pin rewiring is required for the documented ESPEasy gateway.

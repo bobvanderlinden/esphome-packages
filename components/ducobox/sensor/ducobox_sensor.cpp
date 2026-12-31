@@ -10,88 +10,90 @@ static const char *const TAG = "ducobox.sensor";
 void DucoboxRssiSensor::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Ducobox RSSI Sensor...");
 
-  if (this->parent_ != nullptr) {
-    this->parent_->add_on_state_callback([this]() { this->on_state_change_(); });
-  }
+  this->update();
 }
 
 void DucoboxRssiSensor::dump_config() {
   LOG_SENSOR("", "Ducobox RSSI Sensor", this);
 }
 
-void DucoboxRssiSensor::on_state_change_() {
-  if (this->parent_ == nullptr) {
+void DucoboxRssiSensor::update() {
+  // Signal statistics are not valid until a packet has been received.
+  if (this->parent_ == nullptr || this->parent_->get_messages_received() == 0) {
     return;
   }
 
   float rssi = this->parent_->get_last_rssi();
-  this->publish_state(rssi);
+  if (!this->has_state() || this->raw_state != rssi) {
+    this->publish_state(rssi);
+  }
 }
 
 // LQI Sensor
 void DucoboxLqiSensor::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Ducobox LQI Sensor...");
 
-  if (this->parent_ != nullptr) {
-    this->parent_->add_on_state_callback([this]() { this->on_state_change_(); });
-  }
+  this->update();
 }
 
 void DucoboxLqiSensor::dump_config() {
   LOG_SENSOR("", "Ducobox LQI Sensor", this);
 }
 
-void DucoboxLqiSensor::on_state_change_() {
-  if (this->parent_ == nullptr) {
+void DucoboxLqiSensor::update() {
+  // Signal statistics are not valid until a packet has been received.
+  if (this->parent_ == nullptr || this->parent_->get_messages_received() == 0) {
     return;
   }
 
   uint8_t lqi = this->parent_->get_last_lqi();
-  this->publish_state(static_cast<float>(lqi));
+  if (!this->has_state() || this->raw_state != static_cast<float>(lqi)) {
+    this->publish_state(static_cast<float>(lqi));
+  }
 }
 
 // Messages Received Sensor
 void DucoboxMessagesReceivedSensor::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Ducobox Messages Received Sensor...");
 
-  if (this->parent_ != nullptr) {
-    this->parent_->add_on_state_callback([this]() { this->on_state_change_(); });
-  }
+  this->update();
 }
 
 void DucoboxMessagesReceivedSensor::dump_config() {
   LOG_SENSOR("", "Ducobox Messages Received Sensor", this);
 }
 
-void DucoboxMessagesReceivedSensor::on_state_change_() {
+void DucoboxMessagesReceivedSensor::update() {
   if (this->parent_ == nullptr) {
     return;
   }
 
   uint32_t count = this->parent_->get_messages_received();
-  this->publish_state(static_cast<float>(count));
+  if (!this->has_state() || this->raw_state != static_cast<float>(count)) {
+    this->publish_state(static_cast<float>(count));
+  }
 }
 
 // Messages Sent Sensor
 void DucoboxMessagesSentSensor::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Ducobox Messages Sent Sensor...");
 
-  if (this->parent_ != nullptr) {
-    this->parent_->add_on_state_callback([this]() { this->on_state_change_(); });
-  }
+  this->update();
 }
 
 void DucoboxMessagesSentSensor::dump_config() {
   LOG_SENSOR("", "Ducobox Messages Sent Sensor", this);
 }
 
-void DucoboxMessagesSentSensor::on_state_change_() {
+void DucoboxMessagesSentSensor::update() {
   if (this->parent_ == nullptr) {
     return;
   }
 
   uint32_t count = this->parent_->get_messages_sent();
-  this->publish_state(static_cast<float>(count));
+  if (!this->has_state() || this->raw_state != static_cast<float>(count)) {
+    this->publish_state(static_cast<float>(count));
+  }
 }
 
 }  // namespace ducobox

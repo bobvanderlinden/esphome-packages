@@ -7,47 +7,47 @@
 namespace esphome {
 namespace ducobox {
 
-class DucoboxRssiSensor : public sensor::Sensor, public Component {
+class DucoboxRssiSensor : public sensor::Sensor, public PollingComponent {
  public:
   void setup() override;
+  void update() override;
   void dump_config() override;
   void set_parent(DucoboxComponent *parent) { this->parent_ = parent; }
 
  protected:
-  void on_state_change_();
   DucoboxComponent *parent_{nullptr};
 };
 
-class DucoboxLqiSensor : public sensor::Sensor, public Component {
+class DucoboxLqiSensor : public sensor::Sensor, public PollingComponent {
  public:
   void setup() override;
+  void update() override;
   void dump_config() override;
   void set_parent(DucoboxComponent *parent) { this->parent_ = parent; }
 
  protected:
-  void on_state_change_();
   DucoboxComponent *parent_{nullptr};
 };
 
-class DucoboxMessagesReceivedSensor : public sensor::Sensor, public Component {
+class DucoboxMessagesReceivedSensor : public sensor::Sensor, public PollingComponent {
  public:
   void setup() override;
+  void update() override;
   void dump_config() override;
   void set_parent(DucoboxComponent *parent) { this->parent_ = parent; }
 
  protected:
-  void on_state_change_();
   DucoboxComponent *parent_{nullptr};
 };
 
-class DucoboxMessagesSentSensor : public sensor::Sensor, public Component {
+class DucoboxMessagesSentSensor : public sensor::Sensor, public PollingComponent {
  public:
   void setup() override;
+  void update() override;
   void dump_config() override;
   void set_parent(DucoboxComponent *parent) { this->parent_ = parent; }
 
  protected:
-  void on_state_change_();
   DucoboxComponent *parent_{nullptr};
 };
 
